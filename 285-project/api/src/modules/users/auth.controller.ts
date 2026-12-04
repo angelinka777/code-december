@@ -13,9 +13,14 @@ import {
   type UserType,
 } from "./users.types";
 import { ApplicationValidator } from "../application.validator";
+import { hash } from "zod";
+import { env } from "hono/adapter";
+import { createJWT } from "../../utils/jwt";
+import { verify } from "hono/jwt";
+import { secrets } from "bun";
 
 export class AuthController {
-  constructor(private readonly repository: UsersRepository) {}
+  constructor(private readonly repository: UsersRepository) { }
 
   public routes(): Hono {
     return new Hono()
@@ -42,7 +47,18 @@ export class AuthController {
         };
       }
     >,
-  ): Promise<TypedResponse<ApplicationResult<UserTokenType>>> {}
+  ): Promise<TypedResponse<ApplicationResult<UserTokenType>>> {
+    const { JWT_SECRET } = env<ApplicationEnvironment['Bindings']>(c);
+    const { title, email, password } = c.req.valid("json");
+    const hash = await Bun.password.hash(password);
+    if (this.repository.findByEmail(email)) {
+      return c.json({ success: false, error: "Аккаунт уже существует " }, 409);
+
+    }
+    const user = this.repository.create(title, email, hash);
+    const token = await createJWT(JWT_SECRET, String(user?.id));
+    return c.json({ success: true, data: { token } });
+  }
 
   public async auth(
     c: Context<
@@ -54,7 +70,18 @@ export class AuthController {
         };
       }
     >,
-  ): Promise<TypedResponse<ApplicationResult<UserTokenType>>> {}
+  ): Promise<TypedResponse<ApplicationResult<UserTokenType>>> {
+    const { JWT_SECRET } = env<ApplicationEnvironment['Bindings']>(c);
+    const { email, password } = c.req.valid("json");
+    const user = this.repository.findByEmail(email);
+
+    if (!user || !(await Bun.password.verify(password, user.password))) {
+      return c.json({ success: false, error: "Неуспешная авторизация " }, 409);
+    }
+
+    const token = await createJWT(JWT_SECRET, String(user?.id));
+    return c.json({ success: true, data: { token } });
+  }
 
   public async me(
     c: Context<ApplicationEnvironment>,
@@ -62,5 +89,38 @@ export class AuthController {
     return c.json({ success: true, data: c.get("user") });
   }
 
-  public async validate(c: Context<ApplicationEnvironment>, next: Next) {}
+  public async validate(c: Context<ApplicationEnvironment>, next: Next) {
+    const path = c.req.path;
+    const header = (c.req.header("Authorization") ?? "").split(" ");
+    if (path.startsWith("/auth/register") || path.startsWith("/auth/auth")) {
+      await next();
+      return;
+    }
+
+    if (header.length !== 2 || header[0] != "Bearer") {
+      return c.json({ success: false, error: "Неуспешная авторизация" }, 401);
+    }
+
+    const { JWT_SECRET } = env<ApplicationEnvironment['Bindings']>(c);
+
+    let userId: number;
+
+    try {
+      const payload = await verify(header[1] ?? "", JWT_SECRET, "HS256");
+      userId = Number(payload.sub);
+    } catch {
+      return c.json({ success: false, error: "Неуспешная авторизация " }, 401);
+    }
+
+    const user = this.repository.findById(userId);
+
+    if (!user) {
+      return c.json({ success: false, error: "Неуспешная авторизация " }, 401);
+    }
+
+    c.set("user", user);
+    await next();
+
+  }
 }
+
