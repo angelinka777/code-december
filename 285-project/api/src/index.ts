@@ -8,4 +8,7 @@ export default {
     port: 8082
 };
 
-// https://github.com/WhyWeLive/students
+//npm i -g bun
+//bun i
+//bun dev
+
